@@ -26,7 +26,22 @@ Process multiple job offers in parallel via headless workers. Each worker runs t
 
 4. **Results** are automatically merged into `data/applications.md`, processed offers are reconciled out of the `data/pipeline.md` inbox, and integrity is verified with `verify-pipeline.mjs` at the end of the run.
 
-## Options
+## Polytoken-native runner
+
+When Claude Code/Codex is not installed as a shell CLI, use the Polytoken harness directly:
+
+```bash
+npm run batch:polytoken -- --start-from 113 --limit 1
+npm run batch:polytoken -- --resume-paused
+```
+
+This uses `polytoken exec` sequentially, reuses the same `batch-prompt.md`, `batch-state.tsv`, report allocator, tracker merge, pipeline reconciliation, and verification steps. Before launching a worker it performs a zero-token JD/API preflight and caches normalized-URL results for 24 hours under `batch/jd-preflight-cache.tsv` and `batch/jd-cache/`; unavailable postings are marked `skipped`, while transient provider failures remain resumable. It does not invoke subagents from a script—Polytoken does not expose a script-facing subagent API. The runner honors `POLYTOKEN_BIN`, automatically detects the standard Polytoken host path `/opt/polytoken-bin/polytoken`, and otherwise searches `PATH`; you can also pass `--polytoken-bin /absolute/path/to/polytoken`.
+
+Native-runner options include `--dry-run`, `--status`, `--skip-pdf`, `--with-pdf`, `--concurrency N`, `--model MODEL`, `--facet FACET`, `--max-tool-turns N`, `--timeout-seconds N`, and `--polytoken-bin PATH`. PDFs are skipped by default for high-volume runs; use `--with-pdf` for a shortlist. The runner validates report URL, Batch ID, and exactly one matching tracker TSV before marking an offer completed. Concurrency is bounded by the coordinator; report reservations and state writes remain coordinator-owned, and the provider circuit breaker stops launching new work after correlated failures.
+
+The table below applies to `batch-runner.sh` only. In particular, `--parallel` and `--rate-limit-sleep` are not options for `batch/polytoken-runner.mjs`; use native `--concurrency` for bounded Polytoken workers.
+
+## batch-runner.sh options
 
 | Flag | Default | Description |
 |------|---------|-------------|
