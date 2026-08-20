@@ -44,8 +44,9 @@ Options:
   --skip-pdf                Ask workers not to generate PDFs
   --model MODEL             Pass --model to polytoken exec
   --facet FACET             Pass --facet to polytoken exec (default: execute)
-  --max-tool-turns N        Pass --max-tool-turns to polytoken exec
-  --polytoken-bin PATH      Override the Polytoken executable
+  --max-tool-turns N        Maximum tool turns per worker (default: 200)
+  --timeout-seconds N       Worker timeout in seconds (default: 900)
+  --polytoken-bin PATH      Override the Polytoken executable (alternative to POLYTOKEN_BIN)
 
 Examples:
   node batch/polytoken-runner.mjs --start-from 113 --limit 1
@@ -57,7 +58,8 @@ function parseArgs(argv) {
   const opts = {
     dryRun: false, status: false, resumePaused: false, retryFailed: false,
     startFrom: 0, limit: 0, maxRetries: 2, skipPdf: false,
-    model: '', facet: 'execute', maxToolTurns: '', polytokenBin: POLYTOKEN_BIN,
+    model: '', facet: 'execute', maxToolTurns: 200, timeoutSeconds: 900,
+    polytokenBin: POLYTOKEN_BIN,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -76,7 +78,8 @@ function parseArgs(argv) {
       case '--max-retries': opts.maxRetries = Number(value()); break;
       case '--model': opts.model = value(); break;
       case '--facet': opts.facet = value(); break;
-      case '--max-tool-turns': opts.maxToolTurns = value(); break;
+      case '--max-tool-turns': opts.maxToolTurns = Number(value()); break;
+      case '--timeout-seconds': opts.timeoutSeconds = Number(value()); break;
       case '--polytoken-bin': opts.polytokenBin = value(); break;
       case '-h': case '--help': usage(); process.exit(0); break;
       default: throw new Error(`Unknown option: ${arg}`);
@@ -84,6 +87,7 @@ function parseArgs(argv) {
   }
   for (const [name, number] of Object.entries({
     startFrom: opts.startFrom, limit: opts.limit, maxRetries: opts.maxRetries,
+    maxToolTurns: opts.maxToolTurns, timeoutSeconds: opts.timeoutSeconds,
   })) {
     if (!Number.isInteger(number) || number < 0) throw new Error(`${name} must be a non-negative integer`);
   }
@@ -137,6 +141,24 @@ function writeState(rows) {
 }
 
 function setState(rows, row) { rows.set(row.id, row); writeState(rows); }
+
+function reclaimStaleProcessing(rows, maxRetries) {
+  const reclaimedAt = now();
+  for (const row of rows.values()) {
+    if (row.status !== 'processing') continue;
+    const report = row.report;
+    row.status = 'failed';
+    row.completed = reclaimedAt;
+    row.report = '-';
+    row.score = '-';
+    row.error = 'reclaimed stale processing row before native runner start';
+    // Do not consume another retry here: the interrupted worker already
+    // consumed the attempt represented by this state row.
+    row.retries = Math.min(row.retries || 0, maxRetries);
+    releaseReport(report);
+    setState(rows, row);
+  }
+}
 
 function reserveReport() {
   const output = execFileSync(process.execPath, [path.join(ROOT, 'reserve-report-num.mjs')], {
@@ -215,13 +237,22 @@ function runWorker(prompt, opts) {
   const args = ['exec'];
   if (opts.model) args.push('--model', opts.model);
   if (opts.facet) args.push('--facet', opts.facet);
-  if (opts.maxToolTurns) args.push('--max-tool-turns', opts.maxToolTurns);
-  args.push(prompt);
+  args.push('--max-tool-turns', String(opts.maxToolTurns), prompt);
   const result = spawnSync(opts.polytokenBin, args, {
-    cwd: ROOT, encoding: 'utf8', maxBuffer: 20 * 1024 * 1024,
+    cwd: ROOT,
+    encoding: 'utf8',
+    maxBuffer: 20 * 1024 * 1024,
+    timeout: opts.timeoutSeconds * 1000,
   });
   const output = `${result.stdout || ''}${result.stderr || ''}`;
-  return { code: result.status ?? 1, output, spawnError: result.error };
+  const timedOut = result.error?.code === 'ETIMEDOUT' || result.signal === 'SIGTERM';
+  return {
+    code: result.status ?? 1,
+    output,
+    spawnError: result.error,
+    timedOut,
+    signal: result.signal || null,
+  };
 }
 
 function looksPaused(output) {
@@ -252,8 +283,12 @@ async function processOffer(offer, rows, opts) {
     const result = runWorker(buildPrompt({ offer, report, jdFile, opts }), opts);
     fs.writeFileSync(logFile, result.output);
     const finished = now();
-    if (result.spawnError || result.code !== 0) {
-      const error = result.spawnError?.message || `polytoken exec exited with code ${result.code}`;
+    if (result.spawnError || result.code !== 0 || result.signal) {
+      const error = result.timedOut
+        ? `polytoken exec timed out after ${opts.timeoutSeconds}s`
+        : result.signal
+          ? `polytoken exec terminated by signal ${result.signal}`
+          : result.spawnError?.message || `polytoken exec exited with code ${result.code}`;
       if (looksPaused(result.output)) {
         setState(rows, { ...previous, id: offer.id, url: offer.url, status: 'paused_rate_limit', started, completed: finished, report, score: '-', error, retries });
         console.log(`Paused offer #${offer.id}: ${error}`);
@@ -286,20 +321,36 @@ async function main() {
   ensureFiles();
   const offers = readInput();
   const rows = readState();
-  const selected = offers.filter((offer) => eligible(offer, rows.get(offer.id), opts));
   if (opts.status || opts.dryRun) {
+    const selected = offers.filter((offer) => eligible(offer, rows.get(offer.id), opts));
     printStatus(rows, selected, opts);
-    if (opts.status || opts.dryRun) return;
+    return;
   }
-  if (!selected.length) { console.log('No eligible offers.'); return; }
-  if (opts.dryRun) return;
   assertPolytokenAvailable(opts.polytokenBin);
-  for (const offer of selected.slice(0, opts.limit || selected.length)) await processOffer(offer, rows, opts);
-  for (const script of ['merge-tracker.mjs', 'reconcile-pipeline.mjs', 'verify-pipeline.mjs']) {
-    const result = spawnSync(process.execPath, [path.join(ROOT, script)], { cwd: ROOT, encoding: 'utf8' });
-    process.stdout.write(`\n=== ${script} ===\n${result.stdout || ''}${result.stderr || ''}`);
-    if (result.status !== 0 && script === 'merge-tracker.mjs') process.exitCode = result.status;
+  if (!opts.dryRun) reclaimStaleProcessing(rows, opts.maxRetries);
+  const selected = offers.filter((offer) => eligible(offer, rows.get(offer.id), opts));
+  if (!selected.length) { console.log('No eligible offers.'); return; }
+  let workerFailures = 0;
+  try {
+    for (const offer of selected.slice(0, opts.limit || selected.length)) {
+      try {
+        await processOffer(offer, rows, opts);
+      } catch (error) {
+        workerFailures += 1;
+        console.error(`Offer #${offer.id} failed unexpectedly: ${error.message}`);
+      }
+    }
+  } finally {
+    for (const script of ['merge-tracker.mjs', 'reconcile-pipeline.mjs', 'verify-pipeline.mjs']) {
+      const result = spawnSync(process.execPath, [path.join(ROOT, script)], { cwd: ROOT, encoding: 'utf8' });
+      process.stdout.write(`\n=== ${script} ===\n${result.stdout || ''}${result.stderr || ''}`);
+      if (result.signal || result.status !== 0) {
+        workerFailures += 1;
+        console.error(`${script} did not complete successfully${result.signal ? ` (signal ${result.signal})` : ''}.`);
+      }
+    }
   }
+  if (workerFailures > 0) process.exitCode = 1;
 }
 
 main().catch((error) => { console.error(`polytoken-runner: ${error.message}`); process.exitCode = 1; });

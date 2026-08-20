@@ -35,11 +35,13 @@ npm run batch:polytoken -- --start-from 113 --limit 1
 npm run batch:polytoken -- --resume-paused
 ```
 
-This uses `polytoken exec` sequentially, reuses the same `batch-prompt.md`, `batch-state.tsv`, report allocator, tracker merge, pipeline reconciliation, and verification steps. It does not invoke subagents from a script—Polytoken does not expose a script-facing subagent API. The `polytoken` executable must be available in `PATH`; set `POLYTOKEN_BIN=/absolute/path/to/polytoken` when needed.
+This uses `polytoken exec` sequentially, reuses the same `batch-prompt.md`, `batch-state.tsv`, report allocator, tracker merge, pipeline reconciliation, and verification steps. It does not invoke subagents from a script—Polytoken does not expose a script-facing subagent API. The `polytoken` executable must be available in `PATH`; set `POLYTOKEN_BIN=/absolute/path/to/polytoken` or pass `--polytoken-bin /absolute/path/to/polytoken` when needed.
 
-Useful options include `--dry-run`, `--status`, `--skip-pdf`, `--model MODEL`, `--facet FACET`, and `--max-tool-turns N`. The native runner is intentionally sequential and fails closed if the Polytoken executable is unavailable.
+Native-runner options include `--dry-run`, `--status`, `--skip-pdf`, `--model MODEL`, `--facet FACET`, `--max-tool-turns N`, `--timeout-seconds N`, and `--polytoken-bin PATH`. It is intentionally sequential and fails closed if the Polytoken executable is unavailable.
 
-## Options
+The table below applies to `batch-runner.sh` only. In particular, `--parallel` and `--rate-limit-sleep` are not options for `batch/polytoken-runner.mjs`.
+
+## batch-runner.sh options
 
 | Flag | Default | Description |
 |------|---------|-------------|
