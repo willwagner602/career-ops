@@ -89,7 +89,12 @@ Run these steps in order.
 
 1. Read `{{JD_FILE}}`.
 2. If the file is empty or missing, try to fetch the JD from `{{URL}}` with WebFetch.
-3. If both fail, this is a hard stop — do ALL of the following, in this exact order, and nothing else:
+3. If WebFetch also returns no usable JD body (common on Ashby and other client-side-rendered SPA postings, where a static fetch only returns the page shell/title with no responsibilities/requirements/comp text), try the posting's public ATS API directly — no browser needed:
+   - **Ashby** (`jobs.ashbyhq.com/{org}/{jobId}`): GET `https://api.ashbyhq.com/posting-api/job-board/{org}?includeCompensation=true`, find the entry in `jobs[]` whose `jobUrl` / id matches `{{URL}}`, and use its `descriptionHtml`/`description` field as the JD body.
+   - **Greenhouse** (`job-boards[.eu].greenhouse.io/{board}/jobs/{id}` or `boards.greenhouse.io/{board}/jobs/{id}`): GET `https://boards-api.greenhouse.io/v1/boards/{board}/jobs/{id}` and use `content` as the JD body.
+   - **Lever** (`jobs.(eu.)?lever.co/{company}/{id}`): GET `https://api.(eu.)?lever.co/v0/postings/{company}/{id}` and use `descriptionPlain`/`description` as the JD body.
+   - If the URL doesn't match one of these patterns, or the API call also fails/returns nothing usable, fall through to step 4.
+4. If all of the above fail, this is a hard stop — do ALL of the following, in this exact order, and nothing else:
    - Do **NOT** write a report file to `reports/`.
    - Do **NOT** write a tracker TSV line to `batch/tracker-additions/`.
    - Do **NOT** invent, estimate, or guess a score, legitimacy tier, or company/role name for a posting you never actually read — "Unknown" or a placeholder score is still fabrication of a judgment you have no basis for (found 2026-07-30: two workers wrote fake scores like `0.0/5` and `"Suspicious"` for postings they never saw, and the fake rows made it into the tracker).
