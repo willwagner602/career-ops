@@ -366,6 +366,27 @@ export function enforcePageBudget(pageCount, { maxPages = 2, strictPages = false
  * @param {Buffer} pdfBuffer - PDF bytes returned by Chromium.
  * @returns {number}
  */
+export function assertRenderableHtml(html) {
+  if (typeof html !== 'string' || !html.trim()) {
+    throw new Error('Cannot generate PDF from empty HTML. Build the CV HTML payload first.');
+  }
+  const bodyMatch = html.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
+  if (!bodyMatch) {
+    throw new Error('Cannot generate PDF: input HTML has no <body> element.');
+  }
+  const visibleText = bodyMatch[1]
+    .replace(/<script\b[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&(?:nbsp|amp|lt|gt|quot|#39);/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (visibleText.length < 5) {
+    throw new Error(`Cannot generate PDF: HTML contains too little visible content (${visibleText.length} characters).`);
+  }
+  return visibleText.length;
+}
+
 function countRenderedPdfPages(pdfBuffer) {
   const pdf = pdfBuffer.toString('latin1');
   const objects = new Map();
@@ -913,6 +934,8 @@ async function renderInPage(browser, html, outputPath, opts = {}) {
 
   // Write HTML to a temp file in baseDir so page.goto() gives a file://
   // origin that can load local images, fonts, and other resources.
+  assertRenderableHtml(html);
+
   const tmpHtmlPath = resolve(baseDir, `.career-ops-render-${randomUUID()}.html`);
   const { writeFile, unlink } = await import('fs/promises');
   await writeFile(tmpHtmlPath, html, 'utf-8');
